@@ -19,15 +19,30 @@ The script:
 1. Installs `wine`, `winetricks`, and `gamemode` (and on Arch, the 32-bit Vulkan loader). This works on Arch and Arch-based distros (Omarchy, EndeavourOS, Manjaro). The Fedora and Debian/Ubuntu package steps are included but haven't been tested yet.
 2. Creates a dedicated Wine prefix at `~/.wine-rotmg` and installs `win10 corefonts d3dcompiler_47 vcrun2019 dxvk`.
 3. Downloads the official installer and runs it. **Click through it with the default location.** You can press Play at the end; the script continues once you close the game.
-4. Adds `~/.local/bin/rotmg` and a **Realm of the Mad God Exalt** entry to your app menu. The game launches through GameMode when it's available.
+4. Copies itself to `~/.local/bin/rotmg` and adds a **Realm of the Mad God Exalt** entry to your app menu. The game launches through GameMode when it's available, and the launcher [keeps Wine's runtimes up to date](#updates).
 
 Options:
 
 | Command | What it does |
 | --- | --- |
 | `./install.sh --no-packages` | Skip the package step if you installed Wine yourself |
-| `ROTMG_PREFIX=~/somewhere ./install.sh` | Use a different Wine prefix |
-| `./install.sh --uninstall` | Remove the prefix, launcher, and menu entries (Wine stays installed) |
+| `ROTMG_PREFIX=~/somewhere ./install.sh` | Use a different Wine prefix (remembered for later launches) |
+| `rotmg` | Check for updates if it's been a day, then launch the game |
+| `rotmg --update` | Check for updates now |
+| `rotmg --repair` | Force-reinstall DXVK and the VC++ runtimes |
+| `rotmg --uninstall` | Remove the prefix, launcher, and menu entries (Wine stays installed) |
+
+## Updates
+
+The game and the Exalt launcher patch themselves. Everything else is handled by `rotmg` when you start the game. It checks at most once a day, gives up after a few seconds if you're offline, and never touches the prefix while the game is running. Results show up as desktop notifications and in `~/.wine-rotmg/rotmg-launch.log`.
+
+| Component | How it updates |
+| --- | --- |
+| **Wine** | It's a distro package, so it upgrades with your system. On Arch, `rotmg` uses `checkupdates` to tell you when a newer Wine is in the repos. It never runs `sudo` itself. |
+| **DXVK** | If GitHub has a newer [release](https://github.com/doitsujin/dxvk/releases), `rotmg` installs it into the prefix before launching. |
+| **DXVK + VC++ runtimes** | Reinstalled automatically the first time you launch after Wine's version changes. |
+
+To turn the check off for a launch, set `ROTMG_NO_UPDATE_CHECK=1`. Updating to the new script is just `git pull && ./install.sh --no-packages`. It reuses your existing prefix and doesn't reinstall the game.
 
 ## Tested on
 
@@ -62,7 +77,8 @@ gamemoderun wine "RotMG Exalt Launcher.exe"
 - **Black or white window:** DXVK needs working Vulkan, including the 32-bit drivers. Check with `vulkaninfo --summary`.
 - **Login spinner never finishes:** `WINEPREFIX=~/.wine-rotmg winetricks -q wininet msxml3`
 - **winetricks checksum error:** rerun that verb with `--force`, for example `winetricks --force vcrun2019`.
-- **Anything else is broken:** run `WINEPREFIX=~/.wine-rotmg wineserver -k`, then `./install.sh --uninstall && ./install.sh` for a fresh prefix.
+- **Broke after a Wine or driver update:** `rotmg --repair`
+- **Anything else is broken:** run `WINEPREFIX=~/.wine-rotmg wineserver -k`, then `rotmg --uninstall && ./install.sh` for a fresh prefix.
 - **Arch: pacman fails to find a package:** your system is out of date. Run a full update first (`sudo pacman -Syu`, or `omarchy update` on Omarchy). Don't run `pacman -Sy` on its own.
 - **Logs:** the install script writes to `~/.wine-rotmg/rotmg-install.log`; the game writes to `~/.wine-rotmg/drive_c/users/$USER/AppData/LocalLow/DECA Live Operations GmbH/RotMGExalt/Player.log`.
 

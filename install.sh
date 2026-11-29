@@ -1,30 +1,51 @@
 #!/usr/bin/env bash
-# Install Realm of the Mad God Exalt on Linux with plain Wine (no Steam, no Heroic).
+# Install and launch Realm of the Mad God Exalt on Linux with plain Wine (no Steam, no Heroic).
+#
+# This one script is both the installer and the launcher. `./install.sh` sets everything up
+# and copies itself to ~/.local/bin/rotmg; run as `rotmg`, it checks for updates and starts the game.
 #
 # Usage:
-#   ./install.sh               install packages, prefix, game, and menu entry
-#   ./install.sh --no-packages skip the distro package step (you installed Wine yourself)
-#   ./install.sh --uninstall   remove the prefix, launcher script, and menu entries
+#   ./install.sh [--no-packages]  install packages (unless --no-packages), prefix, game, launcher
+#   rotmg                         check for updates (at most once a day), then launch the game
+#   rotmg --update                check for updates now, then exit
+#   rotmg --repair                force-reinstall DXVK and the VC++ runtimes, then exit
+#   rotmg --uninstall             remove the prefix, launcher, and menu entries
 #
 # Environment:
-#   ROTMG_PREFIX   Wine prefix to use (default: ~/.wine-rotmg)
-#   ROTMG_BIN_DIR  where the `rotmg` launcher script goes (default: ~/.local/bin)
+#   ROTMG_PREFIX           Wine prefix (default: ~/.wine-rotmg; remembered after install)
+#   ROTMG_BIN_DIR          where the `rotmg` launcher goes (default: ~/.local/bin)
+#   ROTMG_NO_UPDATE_CHECK  set to 1 to skip the update check when launching
 set -euo pipefail
 
-PREFIX="${ROTMG_PREFIX:-$HOME/.wine-rotmg}"
+CONFIG_FILE="${XDG_CONFIG_HOME:-$HOME/.config}/rotmg-linux-wine/config"
+config_get() { [ -r "$CONFIG_FILE" ] && sed -n "s/^$1=//p" "$CONFIG_FILE" | tail -n 1; }
+
+PREFIX="${ROTMG_PREFIX:-$(config_get prefix || true)}"
+PREFIX="${PREFIX:-$HOME/.wine-rotmg}"
 BIN_DIR="${ROTMG_BIN_DIR:-$HOME/.local/bin}"
-APP_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
+DATA_DIR="${XDG_DATA_HOME:-$HOME/.local/share}"
+APP_DIR="$DATA_DIR/applications"
+ICON_DIR="$DATA_DIR/icons/hicolor/256x256/apps"
 LAUNCHER_SCRIPT="$BIN_DIR/rotmg"
 DESKTOP_FILE="$APP_DIR/rotmg.desktop"
+STATE_FILE="$PREFIX/rotmg-linux-wine.state"
 INSTALLER_URL="https://www.realmofthemadgod.com/build/download?platform=standalonewindows64"
+DXVK_RELEASE_API="https://api.github.com/repos/doitsujin/dxvk/releases/latest"
 WINETRICKS_VERBS=(win10 corefonts d3dcompiler_47 vcrun2019 dxvk)
+RUNTIME_VERBS=(vcrun2019 dxvk)
+CHECK_INTERVAL=$((24 * 60 * 60))
 LOG_FILE="$PREFIX/rotmg-install.log"
-ICON_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor/256x256/apps"
-export WINEDEBUG=-all DXVK_LOG_LEVEL=none
+export WINEPREFIX="$PREFIX" WINEDEBUG=-all DXVK_LOG_LEVEL=none
 
 log()  { printf '\033[1;34m==>\033[0m %s\n' "$*"; }
 warn() { printf '\033[1;33mwarning:\033[0m %s\n' "$*" >&2; }
 die()  { printf '\033[1;31merror:\033[0m %s\n' "$*" >&2; exit 1; }
+
+# Desktop notification when launched from the app menu, plus a log line in a terminal.
+notify() {
+  log "$*"
+  command -v notify-send >/dev/null && notify-send -a RotMG -i rotmg-exalt "RotMG" "$*" 2>/dev/null || true
+}
 
 # Run a noisy command with output going to the log; show the tail if it fails.
 quiet() {
@@ -34,19 +55,120 @@ quiet() {
   fi
 }
 
+state_get() { [ -r "$STATE_FILE" ] && sed -n "s/^$1=//p" "$STATE_FILE" | tail -n 1; }
+state_set() {
+  local tmp="$STATE_FILE.tmp"
+  { [ -r "$STATE_FILE" ] && grep -v "^$1=" "$STATE_FILE"; printf '%s=%s\n' "$1" "$2"; } >"$tmp" || true
+  mv -f -- "$tmp" "$STATE_FILE"
+}
+
+# "a" is strictly older than "b" (version sort).
+version_lt() { [ "$1" != "$2" ] && [ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | head -n 1)" = "$1" ]; }
+
+# Version of the DXVK DLLs in the prefix, read from the d3d11.dll version string (e.g. "3.2").
+installed_dxvk_version() {
+  local dll="$PREFIX/drive_c/windows/system32/d3d11.dll"
+  [ -f "$dll" ] || return 0
+  LC_ALL=C tr -c '[:print:]' '\n' <"$dll" | grep -m 1 -xE 'v[0-9]+\.[0-9]+(\.[0-9]+)?' | sed 's/^v//' || true
+}
+
+record_runtime_state() {
+  state_set wine "$(wine --version 2>/dev/null || echo unknown)"
+  state_set dxvk "$(installed_dxvk_version)"
+}
+
+refresh_runtimes() {
+  notify "$1 Updating DXVK and VC++ runtimes; the game will start in a minute."
+  mkdir -p "$PREFIX"
+  : >"$LOG_FILE"
+  if winetricks -q --force "${RUNTIME_VERBS[@]}" >>"$LOG_FILE" 2>&1; then
+    record_runtime_state
+    notify "DXVK $(state_get dxvk) and VC++ runtimes are up to date."
+  else
+    notify "Runtime update failed; launching anyway. Log: $LOG_FILE"
+  fi
+}
+
+# Check for Wine, DXVK and VC++ updates. Never fatal: a failed check just means no update today.
+check_updates() {
+  local force="${1:-0}" now last wine_now latest current
+  now=$(date +%s)
+  last=$(state_get last_check || true)
+
+  # Wine was upgraded by a system update since the last launch: refresh the runtimes in the prefix.
+  wine_now=$(wine --version 2>/dev/null || echo unknown)
+  if [ -n "$(state_get wine || true)" ] && [ "$(state_get wine)" != "$wine_now" ]; then
+    refresh_runtimes "Wine changed to $wine_now."
+  elif [ -z "$(state_get wine || true)" ]; then
+    record_runtime_state
+  fi
+
+  if [ "$force" -eq 0 ] && [ -n "$last" ] && [ $((now - last)) -lt "$CHECK_INTERVAL" ]; then
+    return 0
+  fi
+
+  # Newer DXVK release on GitHub (winetricks' dxvk verb always installs the latest one).
+  latest=$(curl -fsS --max-time 5 "$DXVK_RELEASE_API" 2>/dev/null \
+    | sed -n 's/.*"tag_name": *"v\{0,1\}\([^"]*\)".*/\1/p' | head -n 1 || true)
+  current=$(state_get dxvk || true)
+  if [ -z "$latest" ]; then
+    log "Couldn't reach GitHub to check DXVK; will try again next launch."
+    return 0
+  fi
+  if [ -z "$current" ] || version_lt "$current" "$latest"; then
+    refresh_runtimes "DXVK $latest is available (you have ${current:-unknown})."
+  else
+    log "DXVK $current is the latest release."
+  fi
+
+  # Newer Wine package in the distro repos. System packages need sudo, so only tell the user.
+  if command -v checkupdates >/dev/null; then
+    local wine_update
+    wine_update=$(timeout 30 checkupdates 2>/dev/null | awk '$1 == "wine" {print $4}' || true)
+    if [ -n "$wine_update" ]; then
+      local how="sudo pacman -Syu"
+      command -v omarchy >/dev/null && how="omarchy update"
+      notify "Wine $wine_update is available. Run '$how' to install it; RotMG's runtimes refresh automatically afterwards."
+    else
+      log "Wine $wine_now is the latest in your repos."
+    fi
+  fi
+
+  state_set last_check "$now"
+}
+
+find_launcher() {
+  find "$PREFIX/drive_c" -type f -name 'RotMG Exalt Launcher.exe' -print -quit 2>/dev/null
+}
+
+launch() {
+  local exe
+  exe=$(find_launcher)
+  [ -n "$exe" ] || { notify "RotMG Exalt Launcher not found in $PREFIX. Run install.sh again."; exit 1; }
+  # Don't touch the prefix while the game or launcher is already running.
+  if [ "${ROTMG_NO_UPDATE_CHECK:-0}" != 1 ] && ! pgrep -f '^[A-Z]:\\.*RotMG Exalt[^\\]*\.exe' >/dev/null; then
+    check_updates 0 >>"$PREFIX/rotmg-launch.log" 2>&1 || true
+  fi
+  cd "$(dirname "$exe")"
+  if command -v gamemoderun >/dev/null; then
+    exec gamemoderun wine "RotMG Exalt Launcher.exe" "$@"
+  fi
+  exec wine "RotMG Exalt Launcher.exe" "$@"
+}
+
 remove_installer_menu_entries() {
-  local share="${XDG_DATA_HOME:-$HOME/.local/share}"
   rm -rf -- "$APP_DIR/wine/Programs/DECA Games"
-  rm -f -- "$share/desktop-directories/wine-Programs-DECA Games.directory"
+  rm -f -- "$DATA_DIR/desktop-directories/wine-Programs-DECA Games.directory"
 }
 
 uninstall() {
   log "Removing $PREFIX, $LAUNCHER_SCRIPT and menu entries"
   if [ -d "$PREFIX" ]; then
-    WINEPREFIX="$PREFIX" wineserver -k 2>/dev/null || true
+    wineserver -k 2>/dev/null || true
     rm -rf -- "$PREFIX"
   fi
-  rm -f -- "$LAUNCHER_SCRIPT" "$DESKTOP_FILE" "$ICON_DIR/rotmg-exalt.png"
+  rm -f -- "$LAUNCHER_SCRIPT" "$DESKTOP_FILE" "$ICON_DIR/rotmg-exalt.png" "$CONFIG_FILE"
+  rmdir -- "$(dirname "$CONFIG_FILE")" 2>/dev/null || true
   remove_installer_menu_entries
   log "Done. Wine packages were left installed."
 }
@@ -61,17 +183,17 @@ install_packages() {
         || die "Enable the [multilib] repo in /etc/pacman.conf first (Wine needs 32-bit libraries)."
       log "Installing Wine packages with pacman (no -y: update your system first if this fails)"
       sudo pacman -S --needed wine wine-mono wine-gecko winetricks \
-        lib32-vulkan-icd-loader gamemode lib32-gamemode
+        lib32-vulkan-icd-loader gamemode lib32-gamemode pacman-contrib libnotify
       ;;
     *" fedora "*)
       log "Installing Wine packages with dnf"
-      sudo dnf install -y wine winetricks gamemode
+      sudo dnf install -y wine winetricks gamemode libnotify
       ;;
     *" debian "*|*" ubuntu "*)
       log "Installing Wine packages with apt"
       sudo dpkg --add-architecture i386
       sudo apt update
-      sudo apt install -y wine64 wine32 winetricks gamemode
+      sudo apt install -y wine64 wine32 winetricks gamemode libnotify-bin
       ;;
     *)
       die "Unknown distro '${ID:-?}'. Install wine, winetricks, and gamemode yourself, then rerun with --no-packages."
@@ -91,7 +213,7 @@ check_tools() {
 }
 
 setup_prefix() {
-  export WINEPREFIX="$PREFIX" WINEARCH=win64
+  export WINEARCH=win64
   mkdir -p "$PREFIX"
   : >"$LOG_FILE"
   if [ ! -f "$PREFIX/system.reg" ]; then
@@ -103,10 +225,8 @@ setup_prefix() {
   fi
   log "Installing runtime dependencies: ${WINETRICKS_VERBS[*]} (downloads ~50 MB)"
   quiet winetricks -q "${WINETRICKS_VERBS[@]}"
-}
-
-find_launcher() {
-  find "$PREFIX/drive_c" -type f -name 'RotMG Exalt Launcher.exe' -print -quit 2>/dev/null
+  record_runtime_state
+  state_set last_check "$(date +%s)"
 }
 
 install_game() {
@@ -127,31 +247,20 @@ install_game() {
 }
 
 install_launcher() {
-  log "Installing launcher script $LAUNCHER_SCRIPT and menu entry"
-  mkdir -p "$BIN_DIR" "$APP_DIR"
-  cat > "$LAUNCHER_SCRIPT" <<EOF
-#!/bin/sh
-# Launch RotMG Exalt through its standalone launcher in a dedicated Wine prefix.
-export WINEPREFIX="$PREFIX" WINEDEBUG=-all DXVK_LOG_LEVEL=none
-exe=\$(find "\$WINEPREFIX/drive_c" -type f -name 'RotMG Exalt Launcher.exe' -print -quit)
-[ -n "\$exe" ] || { echo "RotMG Exalt Launcher not found in \$WINEPREFIX" >&2; exit 1; }
-cd "\$(dirname "\$exe")" || exit 1
-if command -v gamemoderun >/dev/null; then
-  exec gamemoderun wine "RotMG Exalt Launcher.exe" "\$@"
-fi
-exec wine "RotMG Exalt Launcher.exe" "\$@"
-EOF
-  chmod +x "$LAUNCHER_SCRIPT"
+  log "Installing launcher $LAUNCHER_SCRIPT and menu entry"
+  mkdir -p "$BIN_DIR" "$APP_DIR" "$(dirname "$CONFIG_FILE")"
+  printf 'prefix=%s\n' "$PREFIX" >"$CONFIG_FILE"
+  if [ "$(readlink -f "$0")" != "$(readlink -f "$LAUNCHER_SCRIPT" 2>/dev/null || true)" ]; then
+    install -m 755 -- "$0" "$LAUNCHER_SCRIPT"
+  fi
   # Reuse the icon Wine extracted from the launcher, if there is one.
   local icon=applications-games src
-  src=$(find "${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor/256x256/apps" \
-    -name '*_RotMG Exalt Launcher.0.png' -print -quit 2>/dev/null || true)
+  src=$(find "$ICON_DIR" -name '*_RotMG Exalt Launcher.0.png' -print -quit 2>/dev/null || true)
   if [ -n "$src" ]; then
-    mkdir -p "$ICON_DIR"
     cp -f -- "$src" "$ICON_DIR/rotmg-exalt.png"
     icon=rotmg-exalt
   fi
-  cat > "$DESKTOP_FILE" <<EOF
+  cat >"$DESKTOP_FILE" <<EOF
 [Desktop Entry]
 Type=Application
 Name=Realm of the Mad God Exalt
@@ -161,28 +270,42 @@ Icon=$icon
 Categories=Game;
 Terminal=false
 EOF
-  # The installer adds its own menu entry that bypasses GameMode; drop the duplicate.
+  # The installer adds its own menu entry that bypasses GameMode and update checks; drop it.
   remove_installer_menu_entries
   command -v update-desktop-database >/dev/null && update-desktop-database "$APP_DIR" 2>/dev/null || true
 }
 
-main() {
-  local do_packages=1
-  case "${1:-}" in
-    --uninstall) uninstall; exit 0 ;;
-    --no-packages) do_packages=0 ;;
-    -h|--help) sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
-    "") ;;
-    *) die "Unknown option '$1'. See --help." ;;
-  esac
+install_all() {
   [ "$(id -u)" -ne 0 ] || die "Run as your normal user, not root (sudo is used only for packages)."
-  [ "$do_packages" -eq 0 ] || install_packages
+  [ "$1" -eq 0 ] || install_packages
   check_tools
   setup_prefix
   install_game
   install_launcher
   log "Done. Start 'Realm of the Mad God Exalt' from your app menu, or run: $LAUNCHER_SCRIPT"
   case ":$PATH:" in *":$BIN_DIR:"*) ;; *) warn "$BIN_DIR is not on your PATH; the menu entry still works." ;; esac
+}
+
+main() {
+  local default=install
+  [ "$(basename "$0")" = rotmg ] && default=launch
+  case "${1:-}" in
+    --uninstall) uninstall ;;
+    --update) check_updates 1 ;;
+    --repair) refresh_runtimes "Repair requested." ;;
+    --no-packages) install_all 0 ;;
+    --install) install_all 1 ;;
+    -h|--help) sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//' ;;
+    *)
+      if [ "$default" = launch ]; then
+        launch "$@"
+      elif [ -z "${1:-}" ]; then
+        install_all 1
+      else
+        die "Unknown option '$1'. See --help."
+      fi
+      ;;
+  esac
 }
 
 main "$@"
