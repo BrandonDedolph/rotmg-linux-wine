@@ -3,6 +3,7 @@
 #
 # This one script is both the installer and the launcher. `./install.sh` sets everything up
 # and copies itself to ~/.local/bin/rotmg; run as `rotmg`, it checks for updates and starts the game.
+# The installed `rotmg` keeps itself up to date from the main branch on GitHub.
 #
 # Usage:
 #   ./install.sh [--no-packages]  install packages (unless --no-packages), prefix, game, launcher
