@@ -7,7 +7,7 @@
 #
 # Usage:
 #   ./install.sh [--no-packages]  install packages (unless --no-packages), prefix, game, launcher
-#   rotmg                         check for updates (at most once a day), then launch the game
+#   rotmg                         update this script, check runtimes (once a day), then launch the game
 #   rotmg --update                check for updates (including to this script) now, then exit
 #   rotmg --repair                force-reinstall DXVK and the VC++ runtimes, then exit
 #   rotmg --uninstall             remove the prefix, launcher, and menu entries
@@ -185,8 +185,8 @@ launch() {
   [ -n "$exe" ] || { notify "RotMG Exalt Launcher not found in $PREFIX. Run install.sh again."; exit 1; }
   # Don't touch the prefix while the game or launcher is already running.
   if [ "${ROTMG_NO_UPDATE_CHECK:-0}" != 1 ] && ! pgrep -f '^[A-Z]:\\.*RotMG Exalt[^\\]*\.exe' >/dev/null; then
-    # A new rotmg runs the rest of the checks and the launch itself.
-    if update_due 0 && self_update >>"$PREFIX/rotmg-launch.log" 2>&1; then
+    # Every launch: a new rotmg runs the rest of the checks and the launch itself.
+    if self_update >>"$PREFIX/rotmg-launch.log" 2>&1; then
       ROTMG_SELF_UPDATED=1 exec "$LAUNCHER_SCRIPT" "$@"
     fi
     check_updates 0 >>"$PREFIX/rotmg-launch.log" 2>&1 || true
