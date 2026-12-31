@@ -18,7 +18,7 @@ The script:
 
 1. Installs `wine`, `winetricks`, and `gamemode` (and on Arch, the 32-bit Vulkan loader). This works on Arch and Arch-based distros (Omarchy, EndeavourOS, Manjaro). The Fedora and Debian/Ubuntu package steps are included but haven't been tested yet.
 2. Creates a dedicated Wine prefix at `~/.wine-rotmg` and installs `win10 corefonts d3dcompiler_47 vcrun2019 dxvk`.
-3. Downloads the official installer and runs it. **Click through it with the default location.** You can press Play at the end; the script continues once you close the game.
+3. Downloads the official installer and runs it unattended into the default location.
 4. Copies itself to `~/.local/bin/rotmg` and adds a **Realm of the Mad God Exalt** entry to your app menu. The game launches through GameMode when it's available, and the launcher [keeps Wine's runtimes up to date](#updates).
 
 Options:
@@ -27,20 +27,21 @@ Options:
 | --- | --- |
 | `./install.sh --no-packages` | Skip the package step if you installed Wine yourself |
 | `ROTMG_PREFIX=~/somewhere ./install.sh` | Use a different Wine prefix (remembered for later launches) |
-| `rotmg` | Update itself, check Wine and DXVK if it's been a day, then launch the game |
+| `rotmg` | Update itself and the Exalt launcher, check Wine and DXVK if it's been a day, then launch the game |
 | `rotmg --update` | Check for updates now, including a new `rotmg` |
 | `rotmg --repair` | Force-reinstall DXVK and the VC++ runtimes |
 | `rotmg --uninstall` | Remove the prefix, launcher, and menu entries (Wine stays installed) |
 
 ## Updates
 
-The game and the Exalt launcher patch themselves. Everything else is handled by `rotmg` when you start the game. It checks for a new `rotmg` on every launch and for Wine and DXVK updates at most once a day, gives up after a few seconds if you're offline, and never touches the prefix while the game is running. Results show up as desktop notifications and in `~/.wine-rotmg/rotmg-launch.log`.
+The game patches itself through the Exalt launcher. Everything else is handled by `rotmg` when you start the game. It checks for a new `rotmg` and a new Exalt launcher on every launch, and checks for Wine and DXVK updates at most once a day, gives up after a few seconds if you're offline, and never touches the prefix while the game is running. Results show up as desktop notifications and in `~/.wine-rotmg/rotmg-launch.log`.
 
 | Component | How it updates |
 | --- | --- |
 | **Wine** | It's a distro package, so it upgrades with your system. On Arch, `rotmg` uses `checkupdates` to tell you when a newer Wine is in the repos. It never runs `sudo` itself. |
 | **DXVK** | If GitHub has a newer [release](https://github.com/doitsujin/dxvk/releases), `rotmg` installs it into the prefix before launching. |
 | **DXVK + VC++ runtimes** | Reinstalled automatically the first time you launch after Wine's version changes. |
+| **Exalt launcher** | DECA ships new launchers as a new installer, and an outdated launcher only offers "Download launcher". `rotmg` spots a new build from the official download link without downloading it, then runs the installer unattended over your existing install. |
 | **`rotmg` itself** | On every launch, downloads the latest `install.sh` from this repo's `main` branch and, if it differs, replaces `~/.local/bin/rotmg` and restarts with the new version. A download that's incomplete or doesn't parse is thrown away. |
 
 To turn the check off for a launch, set `ROTMG_NO_UPDATE_CHECK=1`. To keep your installed `rotmg` exactly as it is (say, you've edited it), set `ROTMG_NO_SELF_UPDATE=1`. You can also update by hand with `git pull && ./install.sh --no-packages`. It reuses your existing prefix and doesn't reinstall the game.

@@ -7,8 +7,9 @@
 #
 # Usage:
 #   ./install.sh [--no-packages]  install packages (unless --no-packages), prefix, game, launcher
-#   rotmg                         update this script, check runtimes (once a day), then launch the game
-#   rotmg --update                check for updates (including to this script) now, then exit
+#   rotmg                         update this script and the Exalt launcher, check runtimes
+#                                 (once a day), then launch the game
+#   rotmg --update                check for all updates now, then exit
 #   rotmg --repair                force-reinstall DXVK and the VC++ runtimes, then exit
 #   rotmg --uninstall             remove the prefix, launcher, and menu entries
 #
@@ -175,22 +176,69 @@ check_updates() {
   state_set last_check "$now"
 }
 
+# The Exalt launcher or game is running. Wine shows it as "RotMG Exalt Launcher.exe" or
+# "C:\...\RotMG Exalt.exe", depending on how it was started.
+game_running() { pgrep -f '(^|\\)RotMG Exalt[^\\]*\.exe' >/dev/null; }
+
 find_launcher() {
   find "$PREFIX/drive_c" -type f -name 'RotMG Exalt Launcher.exe' -print -quit 2>/dev/null
 }
 
+# Where INSTALLER_URL redirects to right now, e.g. .../launcher-release/<build>/RotMG-Exalt-Installer.exe.
+# Reading the redirect is enough to see a new build without downloading the installer.
+latest_exalt_url() {
+  curl -sS --proto '=https' --max-time 5 -o /dev/null -w '%{redirect_url}' "$INSTALLER_URL" 2>/dev/null \
+    | grep -E '^https://.*/launcher-release/[^/]+/[^/]+\.exe$' || true
+}
+exalt_build_of() { printf '%s' "$1" | sed -n 's#.*/launcher-release/\([^/]*\)/.*#\1#p'; }
+
+# Download and run the official installer unattended (it installs over an existing copy).
+# $1 = installer URL (default INSTALLER_URL). Records the build so launches can spot the next one.
+install_exalt() {
+  local url="${1:-$INSTALLER_URL}" tmp ok=1
+  tmp=$(mktemp -d)
+  curl -fL --proto '=https' --progress-bar -o "$tmp/RotMG-Exalt-Installer.exe" "$url" \
+    && wine "$tmp/RotMG-Exalt-Installer.exe" --mode unattended --unattendedmodeui minimal >>"$LOG_FILE" 2>&1 \
+    && ok=0
+  rm -rf -- "$tmp"
+  remove_installer_menu_entries
+  [ "$ok" -eq 0 ] && [ -n "$(find_launcher)" ] || return 1
+  [ -z "$(exalt_build_of "$url")" ] || state_set exalt_build "$(exalt_build_of "$url")"
+}
+
+# The Exalt launcher refuses to run once DECA ships a new one ("Download launcher"), so install
+# each new build as soon as it's out. Never fatal.
+update_exalt() {
+  local url build
+  url=$(latest_exalt_url)
+  build=$(exalt_build_of "$url")
+  if [ -z "$build" ]; then
+    log "Couldn't check for a new RotMG Exalt Launcher; will try again next launch."
+  elif [ "$build" = "$(state_get exalt_build || true)" ]; then
+    log "RotMG Exalt Launcher is up to date."
+  else
+    notify "Installing the new RotMG Exalt Launcher; the game will start in a moment."
+    if install_exalt "$url"; then
+      notify "RotMG Exalt Launcher is up to date."
+    else
+      notify "Couldn't update the RotMG Exalt Launcher; starting the current one. Log: $LOG_FILE"
+    fi
+  fi
+}
+
 launch() {
   local exe
-  exe=$(find_launcher)
-  [ -n "$exe" ] || { notify "RotMG Exalt Launcher not found in $PREFIX. Run install.sh again."; exit 1; }
+  [ -n "$(find_launcher)" ] || { notify "RotMG Exalt Launcher not found in $PREFIX. Run install.sh again."; exit 1; }
   # Don't touch the prefix while the game or launcher is already running.
-  if [ "${ROTMG_NO_UPDATE_CHECK:-0}" != 1 ] && ! pgrep -f '^[A-Z]:\\.*RotMG Exalt[^\\]*\.exe' >/dev/null; then
+  if [ "${ROTMG_NO_UPDATE_CHECK:-0}" != 1 ] && ! game_running; then
     # Every launch: a new rotmg runs the rest of the checks and the launch itself.
     if self_update >>"$PREFIX/rotmg-launch.log" 2>&1; then
       ROTMG_SELF_UPDATED=1 exec "$LAUNCHER_SCRIPT" "$@"
     fi
+    update_exalt >>"$PREFIX/rotmg-launch.log" 2>&1 || true
     check_updates 0 >>"$PREFIX/rotmg-launch.log" 2>&1 || true
   fi
+  exe=$(find_launcher)
   cd "$(dirname "$exe")"
   if command -v gamemoderun >/dev/null; then
     exec gamemoderun wine "RotMG Exalt Launcher.exe" "$@"
@@ -276,16 +324,11 @@ install_game() {
     log "RotMG Exalt Launcher already installed, skipping installer"
     return
   fi
-  local tmp
-  tmp="$(mktemp -d)"
-  log "Downloading the official installer from realmofthemadgod.com"
-  curl -fL --progress-bar --proto '=https' -o "$tmp/RotMG-Exalt-Installer.exe" "$INSTALLER_URL"
-  log "Running the installer. Click through it with the default location."
-  log "(It's fine to press Play at the end; this script continues once the game is closed.)"
-  wine "$tmp/RotMG-Exalt-Installer.exe" >>"$LOG_FILE" 2>&1 || true
-  wineserver -w
-  rm -rf -- "$tmp"
-  [ -n "$(find_launcher)" ] || die "Installer finished but 'RotMG Exalt Launcher.exe' was not found in $PREFIX."
+  log "Downloading and running the official installer from realmofthemadgod.com"
+  local url
+  url=$(latest_exalt_url)
+  install_exalt "${url:-$INSTALLER_URL}" \
+    || die "The installer failed or 'RotMG Exalt Launcher.exe' was not found in $PREFIX. Log: $LOG_FILE"
 }
 
 install_launcher() {
@@ -335,12 +378,16 @@ main() {
     --uninstall) uninstall ;;
     --update)
       if self_update; then ROTMG_SELF_UPDATED=1 exec "$LAUNCHER_SCRIPT" --update; fi
+      if game_running; then
+        die "Close the game first: updating it while it runs can break the prefix."
+      fi
+      update_exalt
       check_updates 1
       ;;
     --repair) refresh_runtimes "Repair requested." ;;
     --no-packages) install_all 0 ;;
     --install) install_all 1 ;;
-    -h|--help) sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//' ;;
+    -h|--help) sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//' ;;
     *)
       if [ "$default" = launch ]; then
         launch "$@"
