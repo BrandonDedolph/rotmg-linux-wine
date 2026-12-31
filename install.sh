@@ -7,7 +7,7 @@
 # Usage:
 #   ./install.sh [--no-packages]  install packages (unless --no-packages), prefix, game, launcher
 #   rotmg                         check for updates (at most once a day), then launch the game
-#   rotmg --update                check for updates now, then exit
+#   rotmg --update                check for updates (including to this script) now, then exit
 #   rotmg --repair                force-reinstall DXVK and the VC++ runtimes, then exit
 #   rotmg --uninstall             remove the prefix, launcher, and menu entries
 #
@@ -15,6 +15,7 @@
 #   ROTMG_PREFIX           Wine prefix (default: ~/.wine-rotmg; remembered after install)
 #   ROTMG_BIN_DIR          where the `rotmg` launcher goes (default: ~/.local/bin)
 #   ROTMG_NO_UPDATE_CHECK  set to 1 to skip the update check when launching
+#   ROTMG_NO_SELF_UPDATE   set to 1 to keep this script as it is (e.g. while editing it)
 set -euo pipefail
 
 CONFIG_FILE="${XDG_CONFIG_HOME:-$HOME/.config}/rotmg-linux-wine/config"
@@ -30,6 +31,7 @@ LAUNCHER_SCRIPT="$BIN_DIR/rotmg"
 DESKTOP_FILE="$APP_DIR/rotmg.desktop"
 STATE_FILE="$PREFIX/rotmg-linux-wine.state"
 INSTALLER_URL="https://www.realmofthemadgod.com/build/download?platform=standalonewindows64"
+SELF_UPDATE_URL="https://raw.githubusercontent.com/BrandonDedolph/rotmg-linux-wine/main/install.sh"
 DXVK_RELEASE_API="https://api.github.com/repos/doitsujin/dxvk/releases/latest"
 WINETRICKS_VERBS=(win10 corefonts d3dcompiler_47 vcrun2019 dxvk)
 RUNTIME_VERBS=(vcrun2019 dxvk)
@@ -89,11 +91,48 @@ refresh_runtimes() {
   fi
 }
 
+# Has it been CHECK_INTERVAL since the last full check (or is the check forced)?
+update_due() {
+  local last
+  last=$(state_get last_check || true)
+  [ "${1:-0}" -eq 1 ] || [ -z "$last" ] || [ $(($(date +%s) - last)) -ge "$CHECK_INTERVAL" ]
+}
+
+# Replace the installed `rotmg` with the latest install.sh from GitHub. Succeeds only if it was
+# replaced, so the caller can re-exec the new version. Never fatal.
+self_update() {
+  [ "${ROTMG_NO_SELF_UPDATE:-0}" != 1 ] && [ "${ROTMG_SELF_UPDATED:-0}" != 1 ] || return 1
+  # Only the installed copy updates itself, never a git checkout.
+  [ "$(readlink -f "$0")" = "$(readlink -f "$LAUNCHER_SCRIPT" 2>/dev/null || true)" ] || return 1
+  local tmp
+  tmp=$(mktemp "$BIN_DIR/.rotmg.XXXXXX") || return 1
+  if ! curl -fsS --proto '=https' --max-time 10 -o "$tmp" "$SELF_UPDATE_URL" 2>/dev/null; then
+    rm -f -- "$tmp"
+    log "Couldn't reach GitHub to check for a new rotmg; will try again next launch."
+    return 1
+  fi
+  # Refuse anything that isn't a complete, parseable copy of this script.
+  if ! { head -n 1 "$tmp" | grep -qx '#!/usr/bin/env bash' && tail -n 1 "$tmp" | grep -qx 'main "\$@"' \
+         && bash -n "$tmp"; } 2>/dev/null; then
+    rm -f -- "$tmp"
+    log "Downloaded rotmg doesn't look valid; keeping the current one."
+    return 1
+  fi
+  if cmp -s -- "$tmp" "$LAUNCHER_SCRIPT"; then
+    rm -f -- "$tmp"
+    log "rotmg is up to date."
+    return 1
+  fi
+  chmod 755 -- "$tmp"
+  # rename() is atomic, and bash keeps reading the old file it already has open.
+  mv -f -- "$tmp" "$LAUNCHER_SCRIPT" || { rm -f -- "$tmp"; return 1; }
+  notify "Updated the rotmg launcher to the latest version."
+}
+
 # Check for Wine, DXVK and VC++ updates. Never fatal: a failed check just means no update today.
 check_updates() {
-  local force="${1:-0}" now last wine_now latest current
+  local force="${1:-0}" now wine_now latest current
   now=$(date +%s)
-  last=$(state_get last_check || true)
 
   # Wine was upgraded by a system update since the last launch: refresh the runtimes in the prefix.
   wine_now=$(wine --version 2>/dev/null || echo unknown)
@@ -103,9 +142,7 @@ check_updates() {
     record_runtime_state
   fi
 
-  if [ "$force" -eq 0 ] && [ -n "$last" ] && [ $((now - last)) -lt "$CHECK_INTERVAL" ]; then
-    return 0
-  fi
+  update_due "$force" || return 0
 
   # Newer DXVK release on GitHub (winetricks' dxvk verb always installs the latest one).
   latest=$(curl -fsS --max-time 5 "$DXVK_RELEASE_API" 2>/dev/null \
@@ -147,6 +184,10 @@ launch() {
   [ -n "$exe" ] || { notify "RotMG Exalt Launcher not found in $PREFIX. Run install.sh again."; exit 1; }
   # Don't touch the prefix while the game or launcher is already running.
   if [ "${ROTMG_NO_UPDATE_CHECK:-0}" != 1 ] && ! pgrep -f '^[A-Z]:\\.*RotMG Exalt[^\\]*\.exe' >/dev/null; then
+    # A new rotmg runs the rest of the checks and the launch itself.
+    if update_due 0 && self_update >>"$PREFIX/rotmg-launch.log" 2>&1; then
+      ROTMG_SELF_UPDATED=1 exec "$LAUNCHER_SCRIPT" "$@"
+    fi
     check_updates 0 >>"$PREFIX/rotmg-launch.log" 2>&1 || true
   fi
   cd "$(dirname "$exe")"
@@ -291,11 +332,14 @@ main() {
   [ "$(basename "$0")" = rotmg ] && default=launch
   case "${1:-}" in
     --uninstall) uninstall ;;
-    --update) check_updates 1 ;;
+    --update)
+      if self_update; then ROTMG_SELF_UPDATED=1 exec "$LAUNCHER_SCRIPT" --update; fi
+      check_updates 1
+      ;;
     --repair) refresh_runtimes "Repair requested." ;;
     --no-packages) install_all 0 ;;
     --install) install_all 1 ;;
-    -h|--help) sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//' ;;
+    -h|--help) sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//' ;;
     *)
       if [ "$default" = launch ]; then
         launch "$@"

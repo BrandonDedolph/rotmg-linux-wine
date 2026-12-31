@@ -28,7 +28,7 @@ Options:
 | `./install.sh --no-packages` | Skip the package step if you installed Wine yourself |
 | `ROTMG_PREFIX=~/somewhere ./install.sh` | Use a different Wine prefix (remembered for later launches) |
 | `rotmg` | Check for updates if it's been a day, then launch the game |
-| `rotmg --update` | Check for updates now |
+| `rotmg --update` | Check for updates now, including a new `rotmg` |
 | `rotmg --repair` | Force-reinstall DXVK and the VC++ runtimes |
 | `rotmg --uninstall` | Remove the prefix, launcher, and menu entries (Wine stays installed) |
 
@@ -41,8 +41,9 @@ The game and the Exalt launcher patch themselves. Everything else is handled by 
 | **Wine** | It's a distro package, so it upgrades with your system. On Arch, `rotmg` uses `checkupdates` to tell you when a newer Wine is in the repos. It never runs `sudo` itself. |
 | **DXVK** | If GitHub has a newer [release](https://github.com/doitsujin/dxvk/releases), `rotmg` installs it into the prefix before launching. |
 | **DXVK + VC++ runtimes** | Reinstalled automatically the first time you launch after Wine's version changes. |
+| **`rotmg` itself** | Downloads the latest `install.sh` from this repo's `main` branch and, if it differs, replaces `~/.local/bin/rotmg` and restarts with the new version. A download that's incomplete or doesn't parse is thrown away. |
 
-To turn the check off for a launch, set `ROTMG_NO_UPDATE_CHECK=1`. Updating to the new script is just `git pull && ./install.sh --no-packages`. It reuses your existing prefix and doesn't reinstall the game.
+To turn the check off for a launch, set `ROTMG_NO_UPDATE_CHECK=1`. To keep your installed `rotmg` exactly as it is (say, you've edited it), set `ROTMG_NO_SELF_UPDATE=1`. You can also update by hand with `git pull && ./install.sh --no-packages`. It reuses your existing prefix and doesn't reinstall the game.
 
 ## Tested on
 
